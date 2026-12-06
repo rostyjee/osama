@@ -1,4 +1,4 @@
--- OsamaHub v3.4 | Snipe For Animals | own UI (no Rayfield)
+-- OsamaHub v3.4 | Snipe For Animals | own UI 
 -- STATE shim: live-reload provides STATE; a plain loadstring/execute does not, so build an equivalent
 local STATE = STATE
 if type(STATE) ~= "table" then
