@@ -1,4 +1,39 @@
--- OsamaHub v3.1 | Snipe For Animals | own UI (no Rayfield)
+-- OsamaHub v3.4 | Snipe For Animals | own UI (no Rayfield)
+-- STATE shim: live-reload provides STATE; a plain loadstring/execute does not, so build an equivalent
+local STATE = STATE
+if type(STATE) ~= "table" then
+	local prev = getgenv().__OsamaHubState
+	if prev and prev.cleanup then
+		pcall(prev.cleanup)
+	end
+	local conns, cleanups = {}, {}
+	STATE = {
+		connect = function(signal, fn)
+			local c = signal:Connect(fn)
+			conns[#conns + 1] = c
+			return c
+		end,
+		onCleanup = function(fn)
+			cleanups[#cleanups + 1] = fn
+		end,
+		alive = function()
+			return true
+		end,
+		cleanup = function()
+			for _, c in ipairs(conns) do
+				pcall(function()
+					c:Disconnect()
+				end)
+			end
+			for _, f in ipairs(cleanups) do
+				pcall(f)
+			end
+			conns, cleanups = {}, {}
+		end,
+	}
+	getgenv().__OsamaHubState = STATE
+end
+
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -251,7 +286,7 @@ function Tab:Slider(o)
 			fill.Size = UDim2.fromScale(f, 1)
 			knob.Position = UDim2.fromScale(f, 0.5)
 		end
-		valLbl.Text = tostring(cur) .. (o.suffix or "")
+		valLbl.Text = o.format and o.format(cur) or (tostring(cur) .. (o.suffix or ""))
 	end
 	function h:Set(v, silent)
 		v = math.clamp(math.floor((v - lo) / step + 0.5) * step + lo, lo, hi)
@@ -872,7 +907,7 @@ local function CreateWindow(o)
 		gui:Destroy()
 	end
 	dc.MouseButton1Click:Connect(function()
-		local ok = pcall(setclipboard, "https://" .. (o.discord or "discord.gg/osamahub"))
+		local ok = pcall(setclipboard, "https://" .. (o.discord or "discord.gg/bXEmKqywD2"))
 		W:Toast("Discord", ok and "Invite link copied to clipboard" or "Could not copy the link", 3)
 	end)
 	minBtn.MouseButton1Click:Connect(function()
@@ -1012,7 +1047,13 @@ local function snipeOnce()
 		local _, edge = zoomInfo()
 		return false, ("nothing in range (edge Z %.0f)"):format(edge or 0)
 	end
-	recent[id] = os.clock()
+	local nowT = os.clock()
+	for k, at in pairs(recent) do
+		if nowT - at > 10 then
+			recent[k] = nil
+		end
+	end
+	recent[id] = nowT
 	R.ShotFx:FireServer(pos)
 	R.HerdShoot:FireServer(id, luckyOn())
 	stats.shots += 1
@@ -1200,7 +1241,7 @@ end
 
 ------------------------------------------------------------------ menu
 local unload
-ui = CreateWindow({ title = "osamahub", subtitle = "Snipe for Animals", discord = "discord.gg/osamahub", onClose = function() unload() end })
+ui = CreateWindow({ title = "osamahub", subtitle = "Snipe for Animals", discord = "discord.gg/bXEmKqywD2", onClose = function() unload() end })
 
 local tSnipe = ui:Tab("Sniper", "target")
 local tEco = ui:Tab("Economy", "coin")
@@ -1237,16 +1278,28 @@ tSnipe:Slider({
 	max = 100,
 	step = 1,
 	value = 50,
-	suffix = " x0.1s",
+	format = function(v)
+		return ("%.1f s"):format(v / 10)
+	end,
 	callback = function(v)
 		CFG.interval = v / 10
 	end,
 })
 tSnipe:Buttons({
 	{ name = "Snipe once", primary = true, callback = function()
-		ensureOnLine()
+		local moved = ensureOnLine()
+		if moved then
+			task.wait(0.4)
+		end
 		local ok, info = snipeOnce()
 		ui:Toast(ok and "Shot fired" or "No shot", tostring(info), 3)
+		if moved and not CFG.snipe then
+			task.delay(1, function()
+				if not CFG.snipe then
+					leaveLine()
+				end
+			end)
+		end
 	end },
 	{ name = "Range info", callback = function()
 		local zoom, edge, cap = zoomInfo()
@@ -1361,6 +1414,232 @@ STATE.connect(LP.Idled, function()
 	end
 end)
 
+------------------------------------------------------------------ logger overlay (shown while Auto snipe is on)
+do
+	local Refused = RS:WaitForChild("Remotes"):WaitForChild("HerdRefused")
+	-- plain table read once at load; no game function is ever called from the update loop
+	local Levels = require(RS:WaitForChild("Shared"):WaitForChild("AfkStation")).Levels
+	local MOVE_PER_ZOOM, VIEW_DISTANCE = 20, 100 -- GunVisuals.Scope.MoveStudsPerZoom, ScopeReach.ViewDistance
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "OsamaHubLogger"
+	gui.ResetOnSpawn = false
+	gui.DisplayOrder = 50
+	gui.Parent = gethui()
+
+	local frame = Instance.new("Frame")
+	frame.Name = "Frame"
+	frame.Size = UDim2.fromOffset(270, 252)
+	frame.Position = UDim2.new(0, 16, 0.5, -126)
+	frame.BackgroundColor3 = Color3.fromRGB(9, 17, 44)
+	frame.BackgroundTransparency = 0.08
+	frame.BorderSizePixel = 0
+	frame.Visible = false
+	frame.Active = true
+	frame.Parent = gui
+	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 14)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Thickness = 1.5
+	stroke.Color = Color3.fromRGB(59, 130, 246)
+	stroke.Parent = frame
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -16, 0, 28)
+	title.Position = UDim2.fromOffset(8, 4)
+	title.BackgroundTransparency = 1
+	title.Font = Enum.Font.GothamBold
+	title.TextSize = 15
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.TextColor3 = Color3.fromRGB(96, 165, 250)
+	title.Text = "OsamaHub  |  Snipe Logger"
+	title.Parent = frame
+
+	local body = Instance.new("TextLabel")
+	body.Name = "Body"
+	body.Size = UDim2.new(1, -16, 1, -64)
+	body.Position = UDim2.fromOffset(8, 34)
+	body.BackgroundTransparency = 1
+	body.Font = Enum.Font.Code
+	body.TextSize = 13
+	body.TextXAlignment = Enum.TextXAlignment.Left
+	body.TextYAlignment = Enum.TextYAlignment.Top
+	body.TextColor3 = Color3.fromRGB(240, 244, 255)
+	body.Text = "starting..."
+	body.Parent = frame
+
+	local status = Instance.new("TextLabel")
+	status.Name = "Status"
+	status.Size = UDim2.new(1, -16, 0, 18)
+	status.Position = UDim2.new(0, 8, 1, -24)
+	status.BackgroundTransparency = 1
+	status.Font = Enum.Font.GothamBold
+	status.TextSize = 13
+	status.TextXAlignment = Enum.TextXAlignment.Left
+	status.TextColor3 = Color3.fromRGB(138, 232, 138)
+	status.Text = ""
+	status.Parent = frame
+
+	local dragging, dragStart, startPos
+	STATE.connect(title.InputBegan, function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging, dragStart, startPos = true, i.Position, frame.Position
+		end
+	end)
+	STATE.connect(UIS.InputChanged, function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+			local d = i.Position - dragStart
+			frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end)
+	STATE.connect(UIS.InputEnded, function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+
+	local S = { on = false, t0 = 0, shots0 = 0, kills0 = 0, ref0 = 0, money0 = 0, pts0 = 0, reasons = {} }
+
+	local function fmt(n)
+		n = math.floor(n or 0)
+		local a = math.abs(n)
+		local units = { { 1e15, "Qa" }, { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "K" } }
+		for _, u in units do
+			if a >= u[1] then
+				return ("%.2f%s"):format(n / u[1], u[2])
+			end
+		end
+		return tostring(n)
+	end
+
+	local function clock(s)
+		return ("%02d:%02d:%02d"):format(s // 3600, (s % 3600) // 60, s % 60)
+	end
+
+	-- same formula as ScopeReach.edge/rangeEnd, but built only from Instance reads
+	local function rangeEdge(zoom)
+		local rangeEnd = 0
+		local stages = workspace:FindFirstChild("Stages")
+		if stages then
+			for _, s in stages:GetChildren() do
+				local a, b = s:GetAttribute("StartZ"), s:GetAttribute("EndZ")
+				if typeof(a) == "number" and typeof(b) == "number" and s:GetAttribute("Fogged") ~= true then
+					rangeEnd = math.max(rangeEnd, a, b)
+				end
+			end
+		end
+		local line
+		for _, p in CollectionService:GetTagged("ScopeZone") do
+			if p:IsA("BasePart") and p:IsDescendantOf(workspace) then
+				line = p
+				break
+			end
+		end
+		if not line then
+			return nil, rangeEnd
+		end
+		local facing = line:GetAttribute("ScopeFacing")
+		if typeof(facing) ~= "Vector3" then
+			facing = line.CFrame.LookVector
+		end
+		local flat = Vector3.new(facing.X, 0, facing.Z)
+		flat = flat.Magnitude > 0.001 and flat.Unit or Vector3.new(0, 0, 1)
+		local z = (line.Position + flat * (math.max(zoom - 1, 0) * MOVE_PER_ZOOM + VIEW_DISTANCE)).Z
+		if rangeEnd > 0 then
+			z = math.min(z, rangeEnd)
+		end
+		return z, rangeEnd
+	end
+
+	local function update(H)
+		local el = math.max(os.clock() - S.t0, 1)
+		local shots = H.stats.shots - S.shots0
+		local kills = H.stats.kills - S.kills0
+		local ref = H.stats.refused - S.ref0
+		local moneyNow = LP:GetAttribute("Money") or 0
+		local money = moneyNow - S.money0
+		local zoom = LP:GetAttribute("ScopeZoom")
+		if type(zoom) ~= "number" then
+			zoom = 1
+		end
+		local edge, cap = rangeEdge(zoom)
+		local lvl = math.clamp(math.floor(tonumber(LP:GetAttribute("AfkTargetLevel")) or 1), 1, #Levels)
+		local nxt = Levels[lvl + 1]
+		local rate = shots > 0 and (kills / shots * 100) or 0
+		local rs = {}
+		for k, v in pairs(S.reasons) do
+			rs[#rs + 1] = k .. " x" .. v
+		end
+		local train = LP:GetAttribute("AfkTraining") == true
+		local pts = LP:GetAttribute("ScopePoints") or 0
+		body.Text = table.concat({
+			("Time          %s"):format(clock(math.floor(el))),
+			("Shots         %d"):format(shots),
+			("Caught        %d  (%.0f%%)"):format(kills, rate),
+			("Refused       %d%s"):format(ref, #rs > 0 and ("  [" .. table.concat(rs, ", ") .. "]") or ""),
+			("Caught/min    %.1f"):format(kills / el * 60),
+			("Money         %s  (%s%s)"):format(fmt(moneyNow), money >= 0 and "+" or "-", fmt(math.abs(money))),
+			("Money/min     %s"):format(fmt(money / el * 60)),
+			("Range edge    Z %.0f / %.0f"):format(edge or 0, cap),
+			("Zoom          %.2f"):format(zoom),
+			("Scope points  %s (+%s)"):format(fmt(pts), fmt(pts - S.pts0)),
+			("AFK level     %d%s"):format(lvl, nxt and ("  next $" .. fmt(nxt.Price)) or "  max"),
+		}, "\n")
+		if train then
+			status.Text = "TRAINING: server refuses shots"
+			status.TextColor3 = Color3.fromRGB(255, 138, 106)
+		else
+			status.Text = "HUNTING"
+			status.TextColor3 = Color3.fromRGB(138, 232, 138)
+		end
+	end
+
+	getgenv().OsamaLoggerErr = nil
+	local acc = 0
+	STATE.connect(RunService.Heartbeat, function(dt)
+		local H = getgenv().OsamaHub
+		if not H then
+			frame.Visible = false
+			return
+		end
+		local want = H.cfg.snipe == true
+		if want and not S.on then
+			S.on = true
+			S.t0 = os.clock()
+			S.shots0, S.kills0, S.ref0 = H.stats.shots, H.stats.kills, H.stats.refused
+			S.money0 = LP:GetAttribute("Money") or 0
+			S.pts0 = LP:GetAttribute("ScopePoints") or 0
+			S.reasons = {}
+		elseif not want and S.on then
+			S.on = false
+		end
+		frame.Visible = want
+		if not want then
+			return
+		end
+		acc += dt
+		if acc < 0.25 then
+			return
+		end
+		acc = 0
+		local ok, err = pcall(update, H)
+		if not ok then
+			getgenv().OsamaLoggerErr = tostring(err)
+		end
+	end)
+
+	STATE.connect(Refused.OnClientEvent, function(_, why)
+		if S.on then
+			local k = tostring(why)
+			S.reasons[k] = (S.reasons[k] or 0) + 1
+		end
+	end)
+
+	STATE.onCleanup(function()
+		gui:Destroy()
+	end)
+end
+
 pcall(function() sellSlider:Set(30, true) end)
 getgenv().OsamaHub = { snipeOnce = snipeOnce, stats = stats, cfg = CFG, zoomInfo = zoomInfo, nextAfk = nextAfk, stopTrain = stopTrain, shopTrip = shopTrip, sellSlider = sellSlider, ensureOnLine = ensureOnLine, leaveLine = leaveLine }
 unload = function()
@@ -1368,6 +1647,9 @@ unload = function()
 	pcall(leaveLine)
 	pcall(function() ui:Destroy() end)
 	getgenv().OsamaHub = nil
+	if STATE.cleanup then
+		STATE.cleanup()
+	end
 end
 STATE.onCleanup(function()
 	CFG.snipe = false
