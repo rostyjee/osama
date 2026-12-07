@@ -38,6 +38,7 @@ local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local VirtualUser = game:GetService("VirtualUser")
+local VIM = game:GetService("VirtualInputManager")
 local CollectionService = game:GetService("CollectionService")
 local TweenService = game:GetService("TweenService")
 local UIS = game:GetService("UserInputService")
@@ -975,7 +976,7 @@ local CFG = {
 	autoEnter = false, -- re-enter the Squishy Trading instance when outside it
 }
 
-local stats = { enters = 0, boosts = 0, gifts = 0, combined = 0, levels = 0, upgrades = 0, hits = 0, lastLevelWhy = "-", lastCombineWhy = "-" }
+local stats = { afkPulses = 0, enters = 0, boosts = 0, gifts = 0, combined = 0, levels = 0, upgrades = 0, hits = 0, lastLevelWhy = "-", lastCombineWhy = "-" }
 local backoff = {}
 
 local function now()
@@ -1267,6 +1268,20 @@ local function enterStep()
 	end
 end
 
+-- The game has its own idle tracker (Idle Tracking script): only real keyboard / mouse-button / wheel input resets it,
+-- and about 1000 s idle makes the server move you. A wheel tick up then down registers as input and leaves the zoom unchanged.
+local function afkPulse()
+	local cam = workspace.CurrentCamera
+	if not cam then
+		return
+	end
+	local vp = cam.ViewportSize
+	VIM:SendMouseWheelEvent(vp.X / 2, vp.Y / 2, true, game)
+	task.wait(0.15)
+	VIM:SendMouseWheelEvent(vp.X / 2, vp.Y / 2, false, game)
+	stats.afkPulses += 1
+end
+
 local function statusText()
 	local p = plot()
 	if not p then
@@ -1401,6 +1416,7 @@ STATE.connect(RunService.Heartbeat, function(dt)
 	every("upgrades", 2, dt, upgradeStep, function() return CFG.upgrades end)
 	every("boostR", 3, dt, function() boostStep("rarity") end, function() return CFG.boostRarity end)
 	every("boostD", 3, dt, function() boostStep("drops") end, function() return CFG.boostDrops end)
+	every("afk", 45, dt, afkPulse, function() return CFG.antiAfk end)
 	every("enter", 2, dt, enterStep, function() return CFG.autoEnter end)
 	every("gifts", 3, dt, giftStep, function() return CFG.gifts end)
 	every("info", 1, dt, function()
