@@ -2423,4 +2423,4 @@ local function main()
 	log("INFO", "Loaded. Turn the Master switch ON to start.")
 	ui:Toast("OsamaHub", "Loaded. LeftCtrl toggles the menu.", 4)
 end
-main()a
+main()
