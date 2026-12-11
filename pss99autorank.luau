@@ -305,6 +305,16 @@ function Tab:Slider(o)
 	function h:Get()
 		return cur
 	end
+	function h:SetRange(newHi)
+		-- move the upper end of the slider (e.g. to follow a changing balance); the value is clamped, callback runs if it changed
+		hi = math.max(newHi, lo)
+		local old = cur
+		cur = math.min(cur, hi)
+		show()
+		if cur ~= old then
+			safe(o.callback, cur)
+		end
+	end
 	local hit = make("TextButton", {
 		AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.new(0.34, -10, 0.5, 0),
@@ -456,6 +466,78 @@ function Tab:Dropdown(o)
 	return h
 end
 
+function Tab:TextBox(o)
+	local r = self:_row(o.description and 70 or 54)
+	rowTitle(r, o, 290)
+	local box = make("TextBox", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -18, 0.5, 0),
+		Size = UDim2.fromOffset(260, 34),
+		BackgroundColor3 = WHITE,
+		BackgroundTransparency = 0.88,
+		BorderSizePixel = 0,
+		Text = o.value or "",
+		PlaceholderText = o.placeholder or "",
+		PlaceholderColor3 = C.muted,
+		TextColor3 = C.text,
+		Font = Enum.Font.Gotham,
+		TextSize = 12,
+		ClearTextOnFocus = false,
+		TextXAlignment = LEFT,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, r)
+	corner(box, 10)
+	stroke(box, WHITE, 1, 0.85)
+	make("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, box)
+	box.FocusLost:Connect(function()
+		safe(o.callback, box.Text)
+	end)
+	local h = {}
+	function h:Set(v)
+		box.Text = v
+	end
+	function h:Get()
+		return box.Text
+	end
+	return h
+end
+
+function Tab:Deal(o)
+	-- one row of a live feed: rich text on the left, a button on the right. Newest rows are created on top.
+	local r = self:_row(o.height or 58)
+	r.LayoutOrder = 100000 - self:_order()
+	local lbl = text(r, {
+		Position = UDim2.fromOffset(16, 0),
+		Size = UDim2.new(1, -120, 1, 0),
+		Text = o.text or "",
+		TextSize = 12,
+		TextWrapped = true,
+		RichText = true,
+		Font = Enum.Font.Gotham,
+	})
+	local btn = glassButton(r, { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(84, 34) })
+	local btnLbl = text(btn, { Size = UDim2.fromScale(1, 1), Text = o.button or "Buy", TextSize = 14, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Center })
+	local enabled = true
+	btn.MouseButton1Click:Connect(function()
+		if enabled then
+			safe(o.callback)
+		end
+	end)
+	local h = {}
+	function h:SetText(t)
+		lbl.Text = t
+	end
+	function h:SetButton(t, on)
+		enabled = on ~= false
+		btnLbl.Text = t
+		btnLbl.TextTransparency = enabled and 0 or 0.55
+	end
+	function h:Destroy()
+		r:Destroy()
+	end
+	return h
+end
+
 function Tab:Buttons(list)
 	local n = #list
 	local row = make("Frame", { Size = UDim2.new(1, 0, 0, 46), BackgroundTransparency = 1, LayoutOrder = self:_order() }, self.page)
@@ -476,7 +558,14 @@ function Tab:Buttons(list)
 		corner(btn, 13)
 		local sc = make("UIScale", { Scale = 1 }, btn)
 		if b.primary then
-			grad(btn, C.accent2, C.accent, 90)
+			-- a UIGradient tints the button's own text too (white on blue = invisible), so the gradient lives on a child
+			-- frame and the label is a separate TextLabel above it
+			btn.BackgroundTransparency = 1
+			btn.Text = ""
+			local bg = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHITE, BorderSizePixel = 0 }, btn)
+			corner(bg, 13)
+			grad(bg, C.accent2, C.accent, 90)
+			text(btn, { Size = UDim2.fromScale(1, 1), Text = b.name, TextSize = 14, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 2 })
 		else
 			stroke(btn, WHITE, 1, 0.85)
 		end
@@ -1214,9 +1303,10 @@ local function main()
 		if InstancingCmds.IsInInstance() then
 			return false
 		end
+		-- verified live: Eggs_RequestPurchase succeeds from any zone of the same world (no distance/zone check),
+		-- so hatching can always run next to farming
 		local _, e = bestEgg()
-		local zid = e and e.zoneNumber and zoneNameFromNumber(e.zoneNumber)
-		return zid ~= nil and zid == bestOwnedZoneId() and zid == MapCmds.GetCurrentZone()
+		return e ~= nil and (not e.worldNumber or e.worldNumber == PS99_WORLDS[game.PlaceId])
 	end
 
 	local function eggStep()
@@ -1252,7 +1342,7 @@ local function main()
 			eggBusy = false
 			return
 		end
-		if zid and cur ~= zid then
+		if activity ~= "both" and zid and cur ~= zid then
 			if CFG.teleport and os.clock() - lastEggTp > 15 then
 				lastEggTp = os.clock()
 				log("INFO", ("teleport to %s for %s"):format(zid, id))
