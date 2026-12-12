@@ -1,0 +1,1586 @@
+-- OsamaHub | Pet Simulator 99 - Christmas RNG
+-- STATE shim: live-reload provides STATE; a plain loadstring/execute does not, so build an equivalent
+local STATE = STATE
+if type(STATE) ~= "table" then
+	local prev = getgenv().__OsamaHubXmasState
+	if prev and prev.cleanup then
+		pcall(prev.cleanup)
+	end
+	local conns, cleanups = {}, {}
+	STATE = {
+		connect = function(signal, fn)
+			local c = signal:Connect(fn)
+			conns[#conns + 1] = c
+			return c
+		end,
+		onCleanup = function(fn)
+			cleanups[#cleanups + 1] = fn
+		end,
+		alive = function()
+			return true
+		end,
+		cleanup = function()
+			for _, c in ipairs(conns) do
+				pcall(function()
+					c:Disconnect()
+				end)
+			end
+			for _, f in ipairs(cleanups) do
+				pcall(f)
+			end
+			conns, cleanups = {}, {}
+		end,
+	}
+	getgenv().__OsamaHubXmasState = STATE
+end
+
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local VirtualUser = game:GetService("VirtualUser")
+local TweenService = game:GetService("TweenService")
+local UIS = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local LP = Players.LocalPlayer
+
+do
+	local prev = gethui():FindFirstChild("OsamaHubUI_Xmas")
+	if prev then
+		prev:Destroy()
+	end
+end
+
+local ui, unload
+------------------------------------------------------------------ icons (generated with Higgsfield, cached in workspace/OsamaHub)
+local BASE = "https://d8j0ntlcm91z4.cloudfront.net/user_3DDOTMOE15NMrSVAaizVqlDXljP/"
+local ICON_URL = {
+	home = BASE .. "hf_20261207_111851_46b902cf-81d4-4c2d-90dc-bb693a663486.png",
+	box = BASE .. "hf_20261207_111852_cb2434b8-8c25-4d2e-9801-d29608a7b7fc.png",
+	shop = BASE .. "hf_20261207_111854_ae44c7f7-7504-4385-974b-a3e54105874e.png",
+	farm = BASE .. "hf_20261207_111855_c2f97d8c-99d3-4956-b926-f9c8a83638ef.png",
+	gear = BASE .. "hf_20261207_111856_01275b73-1d40-46dd-b7a7-d523081d6eab.png",
+	chat = BASE .. "hf_20261207_111857_fafb8f8d-f645-456f-a8a9-97b947df8452.png",
+	logo = BASE .. "hf_20261207_111858_323b1e05-8094-45cb-8411-44d4afc0bf5c.png",
+}
+local function loadIcon(kind, onReady)
+	task.spawn(function()
+		pcall(function()
+			pcall(makefolder, "OsamaHub")
+			local path = "OsamaHub/icon_v4_" .. kind .. ".png"
+			local have = false
+			pcall(function()
+				have = isfile(path)
+			end)
+			if not have then
+				writefile(path, game:HttpGet(ICON_URL[kind]))
+			end
+			onReady(getcustomasset(path))
+		end)
+	end)
+end
+
+------------------------------------------------------------------ UI library (macOS glass style, v2)
+local C = {
+	bg0 = Color3.fromRGB(22, 38, 92),
+	bg1 = Color3.fromRGB(7, 12, 32),
+	side = Color3.fromRGB(8, 14, 36),
+	card = Color3.fromRGB(14, 27, 66),
+	card2 = Color3.fromRGB(26, 46, 104),
+	accent = Color3.fromRGB(46, 120, 255),
+	accent2 = Color3.fromRGB(110, 196, 255),
+	text = Color3.fromRGB(245, 248, 255),
+	muted = Color3.fromRGB(140, 160, 208),
+	line = Color3.fromRGB(70, 96, 170),
+	off = Color3.fromRGB(70, 82, 128),
+	red = Color3.fromRGB(255, 95, 87),
+	yellow = Color3.fromRGB(254, 188, 46),
+	green = Color3.fromRGB(40, 200, 64),
+}
+local WHITE = Color3.new(1, 1, 1)
+local LEFT, RIGHT = Enum.TextXAlignment.Left, Enum.TextXAlignment.Right
+local GuiService = game:GetService("GuiService")
+
+local function tw(o, t, p, style, dir)
+	local tween = TweenService:Create(o, TweenInfo.new(t, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out), p)
+	tween:Play()
+	return tween
+end
+local function make(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do
+		o[k] = v
+	end
+	if parent then
+		o.Parent = parent
+	end
+	return o
+end
+local function corner(o, r)
+	return make("UICorner", { CornerRadius = UDim.new(0, r) }, o)
+end
+local function stroke(o, col, th, tr)
+	return make("UIStroke", { Color = col, Thickness = th or 1, Transparency = tr or 0, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o)
+end
+local function grad(o, a, b, rot)
+	return make("UIGradient", { Color = ColorSequence.new(a, b), Rotation = rot or 90 }, o)
+end
+local function text(parent, props)
+	local p = { BackgroundTransparency = 1, TextColor3 = C.text, Font = Enum.Font.GothamMedium, TextSize = 14, TextXAlignment = LEFT, Text = "" }
+	for k, v in pairs(props) do
+		p[k] = v
+	end
+	return make("TextLabel", p, parent)
+end
+local function safe(cb, ...)
+	if cb then
+		local ok, e = pcall(cb, ...)
+		if not ok then
+			warn("[OsamaHubUI] callback error: " .. tostring(e))
+		end
+	end
+end
+
+local Tab = {}
+Tab.__index = Tab
+
+function Tab:_order()
+	self._n += 1
+	return self._n
+end
+
+function Tab:Section(name)
+	local l = text(self.page, {
+		Size = UDim2.new(1, 0, 0, 28),
+		Text = string.upper(name),
+		TextSize = 11,
+		Font = Enum.Font.GothamBold,
+		TextColor3 = C.muted,
+		LayoutOrder = self:_order(),
+	})
+	make("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingTop = UDim.new(0, 10) }, l)
+end
+
+function Tab:_row(h)
+	local r = make("Frame", {
+		Size = UDim2.new(1, 0, 0, h),
+		BackgroundColor3 = WHITE,
+		BackgroundTransparency = 0.93,
+		BorderSizePixel = 0,
+		LayoutOrder = self:_order(),
+	}, self.page)
+	corner(r, 14)
+	stroke(r, WHITE, 1, 0.9)
+	r.MouseEnter:Connect(function()
+		tw(r, 0.2, { BackgroundTransparency = 0.89 })
+	end)
+	r.MouseLeave:Connect(function()
+		tw(r, 0.2, { BackgroundTransparency = 0.93 })
+	end)
+	return r
+end
+
+local function rowTitle(r, o, rightPad)
+	rightPad = rightPad or 90
+	if o.description then
+		text(r, { Position = UDim2.fromOffset(18, 10), Size = UDim2.new(1, -18 - rightPad, 0, 22), Text = o.name, TextSize = 15, Font = Enum.Font.GothamSemibold })
+		text(r, {
+			Position = UDim2.fromOffset(18, 32),
+			Size = UDim2.new(1, -18 - rightPad, 0, 30),
+			Text = o.description,
+			TextSize = 12,
+			Font = Enum.Font.Gotham,
+			TextColor3 = C.muted,
+			TextWrapped = true,
+			TextYAlignment = Enum.TextYAlignment.Top,
+		})
+	else
+		text(r, { Position = UDim2.fromOffset(18, 0), Size = UDim2.new(1, -18 - rightPad, 1, 0), Text = o.name, TextSize = 15, Font = Enum.Font.GothamSemibold, TextTruncate = Enum.TextTruncate.AtEnd })
+	end
+end
+
+function Tab:Toggle(o)
+	local r = self:_row(o.description and 70 or 54)
+	rowTitle(r, o, 90)
+	local pill = make("Frame", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -18, 0.5, 0),
+		Size = UDim2.fromOffset(50, 28),
+		BackgroundColor3 = C.off,
+		BorderSizePixel = 0,
+	}, r)
+	corner(pill, 14)
+	local pg = grad(pill, C.accent2, C.accent, 90)
+	pg.Enabled = false
+	local glow = stroke(pill, C.accent2, 1.5, 1)
+	local knob = make("Frame", { Size = UDim2.fromOffset(22, 22), Position = UDim2.fromOffset(3, 3), BackgroundColor3 = WHITE, BorderSizePixel = 0 }, pill)
+	corner(knob, 11)
+	local state = false
+	local h = {}
+	function h:Set(v, silent)
+		state = v and true or false
+		pg.Enabled = state
+		tw(pill, 0.28, { BackgroundColor3 = state and WHITE or C.off })
+		tw(glow, 0.28, { Transparency = state and 0.55 or 1 })
+		tw(knob, 0.32, { Position = state and UDim2.fromOffset(25, 3) or UDim2.fromOffset(3, 3) }, Enum.EasingStyle.Back)
+		if not silent then
+			safe(o.callback, state)
+		end
+	end
+	function h:Get()
+		return state
+	end
+	local b = make("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "" }, r)
+	b.MouseButton1Click:Connect(function()
+		h:Set(not state)
+	end)
+	b.MouseButton1Down:Connect(function()
+		tw(knob, 0.12, { Size = UDim2.fromOffset(26, 22) })
+	end)
+	b.MouseButton1Up:Connect(function()
+		tw(knob, 0.12, { Size = UDim2.fromOffset(22, 22) })
+	end)
+	if o.value then
+		h:Set(true, true)
+	end
+	return h
+end
+
+function Tab:Slider(o)
+	local r = self:_row(56)
+	text(r, { Position = UDim2.fromOffset(18, 0), Size = UDim2.new(0.3, 0, 1, 0), Text = o.name, TextSize = 15, Font = Enum.Font.GothamSemibold, TextTruncate = Enum.TextTruncate.AtEnd })
+	local valLbl = text(r, { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -18, 0.5, 0), Size = UDim2.fromOffset(84, 20), TextXAlignment = RIGHT, TextSize = 14, Font = Enum.Font.GothamMedium, TextColor3 = C.muted })
+	local track = make("Frame", {
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0.34, 0, 0.5, 0),
+		Size = UDim2.new(0.66, -118, 0, 6),
+		BackgroundColor3 = WHITE,
+		BackgroundTransparency = 0.85,
+		BorderSizePixel = 0,
+	}, r)
+	corner(track, 3)
+	local fill = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = WHITE, BorderSizePixel = 0 }, track)
+	corner(fill, 3)
+	grad(fill, C.accent2, C.accent, 0)
+	local knob = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(20, 20), BackgroundColor3 = WHITE, BorderSizePixel = 0 }, track)
+	corner(knob, 10)
+	local ks = stroke(knob, C.accent2, 2, 0.25)
+	local lo, hi, step = o.min, o.max, o.step or 1
+	local cur = math.clamp(o.value or lo, lo, hi)
+	local function show()
+		local f = hi > lo and (cur - lo) / (hi - lo) or 0
+		fill.Size = UDim2.fromScale(f, 1)
+		knob.Position = UDim2.fromScale(f, 0.5)
+		valLbl.Text = o.format and o.format(cur) or (tostring(cur) .. (o.suffix or ""))
+	end
+	local h = {}
+	function h:Set(v, silent)
+		v = math.clamp(math.floor((v - lo) / step + 0.5) * step + lo, lo, hi)
+		v = math.floor(v * 1000 + 0.5) / 1000
+		if v == cur and not silent then
+			return
+		end
+		cur = v
+		show()
+		if not silent then
+			safe(o.callback, cur)
+		end
+	end
+	function h:Get()
+		return cur
+	end
+	function h:SetRange(newHi)
+		-- move the upper end of the slider (e.g. to follow a changing balance); the value is clamped, callback runs if it changed
+		hi = math.max(newHi, lo)
+		local old = cur
+		cur = math.min(cur, hi)
+		show()
+		if cur ~= old then
+			safe(o.callback, cur)
+		end
+	end
+	local hit = make("TextButton", {
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0.34, -10, 0.5, 0),
+		Size = UDim2.new(0.66, -98, 0, 34),
+		BackgroundTransparency = 1,
+		Text = "",
+	}, r)
+	local dragging = false
+	local function fromX(x)
+		local f = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+		h:Set(lo + f * (hi - lo))
+	end
+	hit.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			tw(knob, 0.15, { Size = UDim2.fromOffset(24, 24) }, Enum.EasingStyle.Back)
+			tw(ks, 0.15, { Transparency = 0 })
+			fromX(i.Position.X)
+		end
+	end)
+	STATE.connect(UIS.InputChanged, function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+			fromX(i.Position.X)
+		end
+	end)
+	STATE.connect(UIS.InputEnded, function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
+			dragging = false
+			tw(knob, 0.18, { Size = UDim2.fromOffset(20, 20) })
+			tw(ks, 0.18, { Transparency = 0.25 })
+		end
+	end)
+	show()
+	return h
+end
+
+local function glassButton(parent, props)
+	local b = make("TextButton", {
+		AnchorPoint = props.AnchorPoint,
+		Position = props.Position,
+		Size = props.Size,
+		BackgroundColor3 = WHITE,
+		BackgroundTransparency = 0.88,
+		Text = "",
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+	}, parent)
+	corner(b, 12)
+	stroke(b, WHITE, 1, 0.88)
+	b.MouseEnter:Connect(function()
+		tw(b, 0.15, { BackgroundTransparency = 0.8 })
+	end)
+	b.MouseLeave:Connect(function()
+		tw(b, 0.15, { BackgroundTransparency = 0.88 })
+	end)
+	return b
+end
+
+function Tab:Dropdown(o)
+	local r = self:_row(54)
+	text(r, { Position = UDim2.fromOffset(18, 0), Size = UDim2.new(1, -230, 1, 0), Text = o.name, TextSize = 15, Font = Enum.Font.GothamSemibold })
+	local btn = glassButton(r, { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -18, 0.5, 0), Size = UDim2.fromOffset(180, 34) })
+	local cur = o.value or o.options[1]
+	local val = text(btn, { Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -40, 1, 0), Text = cur, TextSize = 13 })
+	local chev = text(btn, { Position = UDim2.new(1, -26, 0, 0), Size = UDim2.fromOffset(14, 34), Text = "v", TextSize = 11, TextColor3 = C.muted, Font = Enum.Font.GothamBold })
+	local h = {}
+	function h:Set(v, silent)
+		cur = v
+		val.Text = v
+		if not silent then
+			safe(o.callback, v)
+		end
+	end
+	function h:Get()
+		return cur
+	end
+	local blocker, popup
+	local function close()
+		if blocker then
+			blocker:Destroy()
+			blocker = nil
+		end
+		if popup then
+			popup:Destroy()
+			popup = nil
+		end
+		chev.Text = "v"
+	end
+	btn.MouseButton1Click:Connect(function()
+		if popup then
+			close()
+			return
+		end
+		local gui = self.win.gui
+		chev.Text = "^"
+		blocker = make("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", ZIndex = 50 }, gui)
+		blocker.MouseButton1Click:Connect(close)
+		local h2 = math.min(#o.options, 6) * 34 + 12
+		local px, py = btn.AbsolutePosition.X - gui.AbsolutePosition.X, btn.AbsolutePosition.Y - gui.AbsolutePosition.Y + 40
+		popup = make("Frame", {
+			Position = UDim2.fromOffset(px, py - 8),
+			Size = UDim2.fromOffset(180, h2),
+			BackgroundColor3 = C.card2,
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ZIndex = 51,
+		}, gui)
+		corner(popup, 14)
+		stroke(popup, WHITE, 1, 0.8)
+		tw(popup, 0.2, { Position = UDim2.fromOffset(px, py), BackgroundTransparency = 0.02 })
+		local list = make("ScrollingFrame", {
+			Size = UDim2.new(1, -12, 1, -12),
+			Position = UDim2.fromOffset(6, 6),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ScrollBarThickness = 2,
+			CanvasSize = UDim2.new(),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+			ZIndex = 52,
+		}, popup)
+		make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, list)
+		for i, opt in ipairs(o.options) do
+			local it = make("TextButton", {
+				Size = UDim2.new(1, 0, 0, 34),
+				BackgroundColor3 = C.accent,
+				BackgroundTransparency = 1,
+				Text = "  " .. opt,
+				TextXAlignment = LEFT,
+				TextSize = 13,
+				Font = Enum.Font.GothamMedium,
+				TextColor3 = opt == cur and C.accent2 or C.text,
+				AutoButtonColor = false,
+				LayoutOrder = i,
+				ZIndex = 53,
+			}, list)
+			corner(it, 9)
+			it.MouseEnter:Connect(function()
+				tw(it, 0.12, { BackgroundTransparency = 0.75 })
+			end)
+			it.MouseLeave:Connect(function()
+				tw(it, 0.12, { BackgroundTransparency = 1 })
+			end)
+			it.MouseButton1Click:Connect(function()
+				h:Set(opt)
+				close()
+			end)
+		end
+	end)
+	return h
+end
+
+function Tab:TextBox(o)
+	local r = self:_row(o.description and 70 or 54)
+	rowTitle(r, o, 290)
+	local box = make("TextBox", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -18, 0.5, 0),
+		Size = UDim2.fromOffset(260, 34),
+		BackgroundColor3 = WHITE,
+		BackgroundTransparency = 0.88,
+		BorderSizePixel = 0,
+		Text = o.value or "",
+		PlaceholderText = o.placeholder or "",
+		PlaceholderColor3 = C.muted,
+		TextColor3 = C.text,
+		Font = Enum.Font.Gotham,
+		TextSize = 12,
+		ClearTextOnFocus = false,
+		TextXAlignment = LEFT,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, r)
+	corner(box, 10)
+	stroke(box, WHITE, 1, 0.85)
+	make("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, box)
+	box.FocusLost:Connect(function()
+		safe(o.callback, box.Text)
+	end)
+	local h = {}
+	function h:Set(v)
+		box.Text = v
+	end
+	function h:Get()
+		return box.Text
+	end
+	return h
+end
+
+function Tab:Deal(o)
+	-- one row of a live feed: rich text on the left, a button on the right. Newest rows are created on top.
+	local r = self:_row(o.height or 58)
+	r.LayoutOrder = 100000 - self:_order()
+	local lbl = text(r, {
+		Position = UDim2.fromOffset(16, 0),
+		Size = UDim2.new(1, -120, 1, 0),
+		Text = o.text or "",
+		TextSize = 12,
+		TextWrapped = true,
+		RichText = true,
+		Font = Enum.Font.Gotham,
+	})
+	local btn = glassButton(r, { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(84, 34) })
+	local btnLbl = text(btn, { Size = UDim2.fromScale(1, 1), Text = o.button or "Buy", TextSize = 14, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Center })
+	local enabled = true
+	btn.MouseButton1Click:Connect(function()
+		if enabled then
+			safe(o.callback)
+		end
+	end)
+	local h = {}
+	function h:SetText(t)
+		lbl.Text = t
+	end
+	function h:SetButton(t, on)
+		enabled = on ~= false
+		btnLbl.Text = t
+		btnLbl.TextTransparency = enabled and 0 or 0.55
+	end
+	function h:Destroy()
+		r:Destroy()
+	end
+	return h
+end
+
+function Tab:Buttons(list)
+	local n = #list
+	local row = make("Frame", { Size = UDim2.new(1, 0, 0, 46), BackgroundTransparency = 1, LayoutOrder = self:_order() }, self.page)
+	make("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, row)
+	for i, b in ipairs(list) do
+		local btn = make("TextButton", {
+			Size = UDim2.new(1 / n, -(10 * (n - 1)) / n, 1, 0),
+			BackgroundColor3 = WHITE,
+			BackgroundTransparency = b.primary and 0 or 0.88,
+			Text = b.name,
+			TextSize = 14,
+			Font = Enum.Font.GothamBold,
+			TextColor3 = WHITE,
+			AutoButtonColor = false,
+			BorderSizePixel = 0,
+			LayoutOrder = i,
+		}, row)
+		corner(btn, 13)
+		local sc = make("UIScale", { Scale = 1 }, btn)
+		if b.primary then
+			-- a UIGradient tints the button's own text too (white on blue = invisible), so the gradient lives on a child
+			-- frame and the label is a separate TextLabel above it
+			btn.BackgroundTransparency = 1
+			btn.Text = ""
+			local bg = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHITE, BorderSizePixel = 0 }, btn)
+			corner(bg, 13)
+			grad(bg, C.accent2, C.accent, 90)
+			text(btn, { Size = UDim2.fromScale(1, 1), Text = b.name, TextSize = 14, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 2 })
+		else
+			stroke(btn, WHITE, 1, 0.85)
+		end
+		btn.MouseEnter:Connect(function()
+			tw(sc, 0.15, { Scale = 1.02 })
+			if not b.primary then
+				tw(btn, 0.15, { BackgroundTransparency = 0.8 })
+			end
+		end)
+		btn.MouseLeave:Connect(function()
+			tw(sc, 0.15, { Scale = 1 })
+			if not b.primary then
+				tw(btn, 0.15, { BackgroundTransparency = 0.88 })
+			end
+		end)
+		btn.MouseButton1Down:Connect(function()
+			tw(sc, 0.1, { Scale = 0.96 })
+		end)
+		btn.MouseButton1Up:Connect(function()
+			tw(sc, 0.2, { Scale = 1.02 }, Enum.EasingStyle.Back)
+		end)
+		btn.MouseButton1Click:Connect(function()
+			safe(b.callback)
+		end)
+	end
+end
+
+function Tab:Keybind(o)
+	local r = self:_row(54)
+	text(r, { Position = UDim2.fromOffset(18, 0), Size = UDim2.new(1, -190, 1, 0), Text = o.name, TextSize = 15, Font = Enum.Font.GothamSemibold })
+	local btn = glassButton(r, { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -18, 0.5, 0), Size = UDim2.fromOffset(120, 34) })
+	local st = btn:FindFirstChildOfClass("UIStroke")
+	local cur = o.value or Enum.KeyCode.RightShift
+	local lbl = text(btn, { Size = UDim2.fromScale(1, 1), Text = cur.Name, TextXAlignment = Enum.TextXAlignment.Center, TextSize = 13 })
+	local listening = false
+	btn.MouseButton1Click:Connect(function()
+		listening = true
+		lbl.Text = "press a key..."
+		tw(st, 0.15, { Transparency = 0 })
+		st.Color = C.accent2
+	end)
+	STATE.connect(UIS.InputBegan, function(i, gp)
+		if listening then
+			if i.UserInputType == Enum.UserInputType.Keyboard then
+				listening = false
+				if i.KeyCode ~= Enum.KeyCode.Escape then
+					cur = i.KeyCode
+				end
+				lbl.Text = cur.Name
+				st.Color = WHITE
+				tw(st, 0.15, { Transparency = 0.88 })
+			end
+		elseif not gp and i.UserInputType == Enum.UserInputType.Keyboard and i.KeyCode == cur then
+			safe(o.callback, cur)
+		end
+	end)
+	local h = {}
+	function h:Get()
+		return cur
+	end
+	function h:Set(k)
+		cur = k
+		lbl.Text = k.Name
+	end
+	return h
+end
+
+function Tab:Info(o)
+	local r = self:_row(o.height or 90)
+	local lbl = text(r, {
+		Position = UDim2.fromOffset(18, 10),
+		Size = UDim2.new(1, -36, 1, -20),
+		Text = o.text or "",
+		TextSize = 12,
+		TextWrapped = true,
+		RichText = true,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		Font = Enum.Font.Gotham,
+		TextColor3 = C.muted,
+	})
+	local h = {}
+	function h:Set(t)
+		lbl.Text = t
+	end
+	return h
+end
+
+local function CreateWindow(o)
+	local W = {}
+	local gui = make("ScreenGui", {
+		Name = o.guiName or "OsamaHubUI",
+		ResetOnSpawn = false,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		DisplayOrder = 100000,
+		IgnoreGuiInset = true,
+	}, gethui())
+	W.screen = gui
+
+	local holder = make("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(800, 480),
+		BackgroundTransparency = 1,
+	}, gui)
+	W.gui = holder
+	local scale = make("UIScale", { Scale = 0.92 }, holder)
+
+	make("ImageLabel", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(0.5, 0, 0.5, 10),
+		Size = UDim2.new(1, 70, 1, 70),
+		BackgroundTransparency = 1,
+		Image = "rbxassetid://6014261993",
+		ImageColor3 = Color3.new(0, 0, 0),
+		ImageTransparency = 0.45,
+		ScaleType = Enum.ScaleType.Slice,
+		SliceCenter = Rect.new(49, 49, 450, 450),
+	}, holder)
+
+	local main = make("CanvasGroup", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		GroupTransparency = 1,
+	}, holder)
+	corner(main, 24)
+	-- the gradient lives on an inner frame: a UIGradient on a CanvasGroup would tint every child
+	local bgFill = make("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = WHITE, BackgroundTransparency = 0.03, BorderSizePixel = 0 }, main)
+	grad(bgFill, C.bg0, C.bg1, 120)
+	local mst = stroke(main, WHITE, 1.5, 0.35)
+	make("UIGradient", {
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, C.accent2),
+			ColorSequenceKeypoint.new(0.5, C.line),
+			ColorSequenceKeypoint.new(1, C.accent),
+		}),
+		Rotation = 135,
+	}, mst)
+
+	-- sidebar
+	local side = make("Frame", { Size = UDim2.new(0, 200, 1, 0), BackgroundColor3 = C.side, BackgroundTransparency = 0.35, BorderSizePixel = 0 }, main)
+	make("Frame", { Size = UDim2.new(0, 1, 1, 0), Position = UDim2.new(1, -1, 0, 0), BackgroundColor3 = WHITE, BackgroundTransparency = 0.9, BorderSizePixel = 0 }, side)
+
+	local logo = make("ImageLabel", { Position = UDim2.fromOffset(16, 46), Size = UDim2.fromOffset(42, 42), BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Fit }, side)
+	loadIcon("logo", function(asset)
+		logo.Image = asset
+	end)
+	text(side, { Position = UDim2.fromOffset(68, 50), Size = UDim2.new(1, -74, 0, 20), Text = o.title, Font = Enum.Font.GothamBold, TextSize = 17 })
+	text(side, { Position = UDim2.fromOffset(68, 70), Size = UDim2.new(1, -74, 0, 16), Text = o.subtitle or "", TextSize = 11, Font = Enum.Font.Gotham, TextColor3 = C.muted, TextTruncate = Enum.TextTruncate.AtEnd })
+
+	local tabList = make("Frame", { Position = UDim2.fromOffset(12, 108), Size = UDim2.new(1, -24, 1, -108 - 72), BackgroundTransparency = 1 }, side)
+	make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, tabList)
+
+	-- discord button
+	local dc = make("TextButton", {
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 12, 1, -14),
+		Size = UDim2.new(1, -24, 0, 46),
+		BackgroundColor3 = WHITE,
+		Text = "",
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+	}, side)
+	corner(dc, 14)
+	grad(dc, C.accent2, C.accent, 90)
+	local dcs = make("UIScale", { Scale = 1 }, dc)
+	local dcImg = make("ImageLabel", { Position = UDim2.fromOffset(16, 13), Size = UDim2.fromOffset(20, 20), BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Fit }, dc)
+	loadIcon("chat", function(asset)
+		dcImg.Image = asset
+	end)
+	text(dc, { Position = UDim2.fromOffset(46, 0), Size = UDim2.new(1, -50, 1, 0), Text = "Discord", Font = Enum.Font.GothamBold, TextSize = 14 })
+	dc.MouseEnter:Connect(function()
+		tw(dcs, 0.15, { Scale = 1.03 })
+	end)
+	dc.MouseLeave:Connect(function()
+		tw(dcs, 0.15, { Scale = 1 })
+	end)
+
+	-- content header
+	local titleLbl = text(main, { Position = UDim2.fromOffset(228, 18), Size = UDim2.new(1, -330, 0, 34), Text = "", Font = Enum.Font.GothamBold, TextSize = 26 })
+	local pages = make("Frame", { Position = UDim2.fromOffset(200, 64), Size = UDim2.new(1, -200, 1, -64), BackgroundTransparency = 1, ClipsDescendants = true }, main)
+
+	-- drag bar (behind buttons)
+	local dragBar = make("TextButton", { Size = UDim2.new(1, 0, 0, 56), BackgroundTransparency = 1, Text = "", AutoButtonColor = false }, main)
+	local dragging, startMouse, startCenter = false, nil, nil
+	dragBar.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = true
+			startMouse = UIS:GetMouseLocation()
+			startCenter = holder.AbsolutePosition + holder.AbsoluteSize / 2
+		end
+	end)
+	STATE.connect(UIS.InputChanged, function(i)
+		if dragging and i.UserInputType == Enum.UserInputType.MouseMovement then
+			local m = UIS:GetMouseLocation()
+			local c = startCenter + (m - startMouse)
+			holder.Position = UDim2.fromOffset(c.X, c.Y)
+		end
+	end)
+	STATE.connect(UIS.InputEnded, function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = false
+		end
+	end)
+
+	-- traffic lights
+	local lights = make("Frame", { Position = UDim2.fromOffset(16, 14), Size = UDim2.fromOffset(72, 18), BackgroundTransparency = 1 }, main)
+	local glyphs = {}
+	local function light(x, col, glyph, cb)
+		local b = make("TextButton", { Position = UDim2.fromOffset(x, 2), Size = UDim2.fromOffset(14, 14), BackgroundColor3 = col, Text = "", AutoButtonColor = false, BorderSizePixel = 0 }, lights)
+		corner(b, 7)
+		stroke(b, Color3.new(0, 0, 0), 1, 0.8)
+		local g = text(b, { Size = UDim2.fromScale(1, 1), Text = glyph, TextSize = 12, Font = Enum.Font.GothamBold, TextColor3 = Color3.fromRGB(70, 20, 20), TextXAlignment = Enum.TextXAlignment.Center, TextTransparency = 1 })
+		glyphs[#glyphs + 1] = g
+		b.MouseButton1Click:Connect(cb)
+	end
+	local zoomed = false
+	light(0, C.red, "x", function()
+		safe(o.onClose)
+	end)
+	light(22, C.yellow, "-", function()
+		W:Toggle()
+	end)
+	light(44, C.green, "+", function()
+		zoomed = not zoomed
+		tw(scale, 0.35, { Scale = zoomed and 1.12 or 1 }, Enum.EasingStyle.Back)
+	end)
+	lights.MouseEnter:Connect(function()
+		for _, g in ipairs(glyphs) do
+			tw(g, 0.12, { TextTransparency = 0 })
+		end
+	end)
+	lights.MouseLeave:Connect(function()
+		for _, g in ipairs(glyphs) do
+			tw(g, 0.12, { TextTransparency = 1 })
+		end
+	end)
+
+	-- right header buttons
+	local function headBtn(xOff, glyph, cb)
+		local b = make("TextButton", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, xOff, 0, 20), Size = UDim2.fromOffset(28, 28), BackgroundColor3 = WHITE, BackgroundTransparency = 1, Text = glyph, TextSize = 18, Font = Enum.Font.GothamBold, TextColor3 = C.muted, AutoButtonColor = false }, main)
+		corner(b, 8)
+		b.MouseEnter:Connect(function()
+			tw(b, 0.12, { BackgroundTransparency = 0.88, TextColor3 = C.text })
+		end)
+		b.MouseLeave:Connect(function()
+			tw(b, 0.12, { BackgroundTransparency = 1, TextColor3 = C.muted })
+		end)
+		b.MouseButton1Click:Connect(cb)
+	end
+	headBtn(-54, "-", function()
+		W:Toggle()
+	end)
+	headBtn(-20, "x", function()
+		safe(o.onClose)
+	end)
+
+	-- tabs
+	local tabs, current = {}, nil
+	local function select(t)
+		if current == t then
+			return
+		end
+		for _, x in ipairs(tabs) do
+			local on = x == t
+			x.g.Enabled = on
+			tw(x.btn, 0.25, { BackgroundTransparency = on and 0 or 1 })
+			x.lbl.Font = on and Enum.Font.GothamBold or Enum.Font.GothamMedium
+			tw(x.lbl, 0.25, { TextColor3 = on and WHITE or C.muted })
+			x.wrap.Visible = false
+		end
+		current = t
+		titleLbl.Text = t.name
+		t.wrap.Position = UDim2.fromOffset(0, 12)
+		t.wrap.GroupTransparency = 1
+		t.wrap.Visible = true
+		tw(t.wrap, 0.35, { Position = UDim2.fromOffset(0, 0), GroupTransparency = 0 })
+	end
+	function W:Tab(name, icon)
+		local btn = make("TextButton", { Size = UDim2.new(1, 0, 0, 42), BackgroundColor3 = WHITE, BackgroundTransparency = 1, Text = "", AutoButtonColor = false, BorderSizePixel = 0, LayoutOrder = #tabs + 1 }, tabList)
+		corner(btn, 13)
+		local g = grad(btn, C.accent2, C.accent, 90)
+		g.Enabled = false
+		local img = make("ImageLabel", { Position = UDim2.fromOffset(14, 11), Size = UDim2.fromOffset(20, 20), BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Fit }, btn)
+		loadIcon(icon or "home", function(asset)
+			img.Image = asset
+		end)
+		local lbl = text(btn, { Position = UDim2.fromOffset(46, 0), Size = UDim2.new(1, -54, 1, 0), Text = name, TextSize = 14, TextColor3 = C.muted })
+		local wrap = make("CanvasGroup", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false }, pages)
+		local page = make("ScrollingFrame", {
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ScrollBarThickness = 3,
+			ScrollBarImageColor3 = C.accent2,
+			ScrollBarImageTransparency = 0.4,
+			CanvasSize = UDim2.new(),
+			AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		}, wrap)
+		make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 10) }, page)
+		make("UIPadding", { PaddingLeft = UDim.new(0, 22), PaddingRight = UDim.new(0, 22), PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 22) }, page)
+		local t = setmetatable({ name = name, page = page, wrap = wrap, btn = btn, g = g, lbl = lbl, _n = 0, win = W }, Tab)
+		tabs[#tabs + 1] = t
+		btn.MouseEnter:Connect(function()
+			if current ~= t then
+				tw(btn, 0.15, { BackgroundTransparency = 0.9 })
+			end
+		end)
+		btn.MouseLeave:Connect(function()
+			if current ~= t then
+				tw(btn, 0.15, { BackgroundTransparency = 1 })
+			end
+		end)
+		btn.MouseButton1Click:Connect(function()
+			select(t)
+		end)
+		if #tabs == 1 then
+			select(t)
+		end
+		return t
+	end
+
+	-- toasts
+	local toasts = make("Frame", { AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -24, 1, -24), Size = UDim2.fromOffset(310, 500), BackgroundTransparency = 1 }, gui)
+	make("UIListLayout", { VerticalAlignment = Enum.VerticalAlignment.Bottom, Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, toasts)
+	function W:Toast(ttl, msg, dur)
+		local wrap = make("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, toasts)
+		local t = make("CanvasGroup", { Position = UDim2.fromOffset(330, 0), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = C.card2, BackgroundTransparency = 0.05, BorderSizePixel = 0 }, wrap)
+		corner(t, 16)
+		stroke(t, WHITE, 1, 0.8)
+		make("UIPadding", { PaddingLeft = UDim.new(0, 16), PaddingRight = UDim.new(0, 16), PaddingTop = UDim.new(0, 12), PaddingBottom = UDim.new(0, 12) }, t)
+		make("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, t)
+		text(t, { Size = UDim2.new(1, 0, 0, 18), Text = tostring(ttl), TextSize = 14, Font = Enum.Font.GothamBold, LayoutOrder = 1 })
+		text(t, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Text = tostring(msg or ""), TextWrapped = true, TextSize = 12, TextColor3 = C.muted, Font = Enum.Font.Gotham, TextYAlignment = Enum.TextYAlignment.Top, LayoutOrder = 2 })
+		tw(t, 0.45, { Position = UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Back)
+		task.delay(dur or 4, function()
+			if t.Parent then
+				tw(t, 0.3, { Position = UDim2.fromOffset(330, 0), GroupTransparency = 1 })
+				task.wait(0.35)
+				wrap:Destroy()
+			end
+		end)
+	end
+
+	-- show / hide
+	local open = true
+	function W:Toggle()
+		open = not open
+		if open then
+			holder.Visible = true
+			scale.Scale = zoomed and 1.06 or 0.94
+			tw(scale, 0.4, { Scale = zoomed and 1.12 or 1 }, Enum.EasingStyle.Back)
+			tw(main, 0.3, { GroupTransparency = 0 })
+		else
+			tw(scale, 0.22, { Scale = 0.94 })
+			tw(main, 0.22, { GroupTransparency = 1 })
+			task.delay(0.24, function()
+				if not open then
+					holder.Visible = false
+				end
+			end)
+		end
+	end
+	function W:Destroy()
+		gui:Destroy()
+	end
+	local toggleKey = o.toggleKey or Enum.KeyCode.LeftControl
+	STATE.connect(UIS.InputBegan, function(i, gp)
+		if not gp and i.UserInputType == Enum.UserInputType.Keyboard and i.KeyCode == toggleKey then
+			W:Toggle()
+		end
+	end)
+	dc.MouseButton1Click:Connect(function()
+		local ok = pcall(setclipboard, "https://" .. (o.discord or "discord.gg/bXEmKqywD2"))
+		W:Toast("Discord", ok and "Invite link copied to clipboard" or "Could not copy the link", 3)
+	end)
+	tw(scale, 0.55, { Scale = 1 }, Enum.EasingStyle.Back)
+	tw(main, 0.4, { GroupTransparency = 0 })
+	return W
+end
+
+local function main()
+	local CONFIG_FILE = "osama_christmas_config.json"
+	local CFG = {
+		autoRoll = true, -- keeps the game's auto roll running while you stand in Christmas RNG
+		hide = true, -- game's own "Hide Rolls" (rolls show as small popups instead of the pet reveal)
+		buy = true, -- buys the cheapest available upgrade-tree node as soon as it is affordable
+		craftMega2 = true, -- Dice Table: Mega Lucky Dice II
+		craftMega1 = true, -- Dice Table: Mega Lucky Dice
+		craftLD2 = true, -- Dice Table: Lucky Dice II
+		saveForCraft = false, -- pause upgrade buying while a dice craft is only waiting for coins
+		sellPets = false, -- Pet Merchant: sells the pets you ticked on the Pet Merchant tab
+		sellGolden = false,
+		sellRainbow = false,
+		sellShiny = false,
+		sellKeep = 0, -- keep this many of every stack
+		sellMin = 1, -- do not sell until at least this many pets are ready
+		sellEvery = 10, -- seconds between checks
+	}
+	local DEFAULT_TYPES = {}
+	for k, v in pairs(CFG) do
+		DEFAULT_TYPES[k] = type(v)
+	end
+	local stopped = false
+	local stats = { upgrades = 0, failed = 0 }
+
+	------------------------------------------------------------ log
+	local LOG, LOG_MAX, logDirty = {}, 200, true
+	local function log(level, msg)
+		LOG[#LOG + 1] = { os.date("%H:%M:%S"), level, tostring(msg) }
+		if #LOG > LOG_MAX then
+			table.remove(LOG, 1)
+		end
+		logDirty = true
+	end
+	local function logText(lines)
+		local t = {}
+		for i = #LOG, math.max(1, #LOG - lines + 1), -1 do
+			local e = LOG[i]
+			t[#t + 1] = ("<font color='#8CA0D0'>%s</font> <b>%s</b> %s"):format(e[1], e[2], e[3])
+		end
+		return table.concat(t, "\n")
+	end
+	local function fmt(n)
+		n = tonumber(n)
+		if not n then
+			return "?"
+		end
+		local s = tostring(math.floor(n + 0.5))
+		local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+		return (out:gsub("^,", ""))
+	end
+
+	------------------------------------------------------------ settings memory
+	local configLoaded = false
+	local function loadSettings()
+		local ok, raw = pcall(function()
+			if isfile(CONFIG_FILE) then
+				return readfile(CONFIG_FILE)
+			end
+		end)
+		if ok and type(raw) == "string" then
+			local okj, t = pcall(function()
+				return HttpService:JSONDecode(raw)
+			end)
+			if okj and type(t) == "table" then
+				for k, v in pairs(t) do
+					if DEFAULT_TYPES[k] and type(v) == DEFAULT_TYPES[k] then
+						CFG[k] = v
+					end
+				end
+				configLoaded = true
+			end
+		end
+	end
+	loadSettings()
+	local function snapshot()
+		local t = {}
+		for k in pairs(DEFAULT_TYPES) do
+			t[#t + 1] = k .. "=" .. tostring(CFG[k])
+		end
+		table.sort(t)
+		return table.concat(t, ";")
+	end
+
+	------------------------------------------------------------ game modules (observed in this game build)
+	local Library = RS:WaitForChild("Library", 20)
+	local okMods, err = pcall(function()
+		return Library.Client.ChristmasRngTreeCmds, Library.Client.RngEggCmds, Library.Client.Save, Library.Client.Network, Library.Client.InstancingCmds, Library.Directory.ChristmasRngTree
+	end)
+	if not okMods then
+		warn("[OsamaHub Christmas] This place has no Christmas RNG modules: " .. tostring(err))
+		return
+	end
+	local Tree = require(Library.Client.ChristmasRngTreeCmds) -- IsUnlockable / IsUnlocked / CanAfford / Price / Balance / Unlock / GetPower
+	local RngEgg = require(Library.Client.RngEggCmds) -- SetHiddenRolls / StopHiddenRoll / IsRollingHidden
+	local Save = require(Library.Client.Save)
+	local Network = require(Library.Client.Network)
+	local Instancing = require(Library.Client.InstancingCmds)
+	local NodeDir = require(Library.Directory.ChristmasRngTree)
+	local PetItem = require(Library.Items.PetItem)
+	local PetCmds = require(Library.Client.PetCmds) -- GetEquippedItems
+	local ChristmasRngCmds = require(Library.Client.ChristmasRngCmds) -- Instance():InvokeCustom("ChristmasRng_SellPets", {[uid]=amount})
+	local Merchant = require(Library.Util.ChristmasRngMerchant) -- Refusal / Price / OneIn / IsHolder
+	local EggTypes = require(Library.Types.ChristmasRng) -- EGG
+	local EggDir = require(Library.Directory.RngEggs)
+	local EventWorld = require(Library.Types.ChristmasRng.World) -- Machine(model, MACHINE.PetMerchant)
+	local Dice = require(Library.Client.LuckyDiceCmds) -- ComputeMaxCraftable / ComputeMissingItems / Craft(recipeId, amount)
+	local DiceTypes = require(Library.Types.LuckyDice) -- MAX_AMOUNT / MEGA_MAX_AMOUNT
+	local INSTANCE = "ChristmasRng" -- InstancingCmds.GetInstanceID() while inside (observed)
+	local HIDE_NODE = 8 -- node that gives the HideRolls power (observed: "Hide Rolls", NodeId 8)
+
+	-- pet types the merchant buys = the event egg's regular pets (same source the merchant itself uses), rarest last
+	local petRows = {}
+	do
+		local egg = rawget(EggDir, EggTypes.EGG)
+		local seen = {}
+		for _, en in pairs(egg and egg.DropTable.entries or {}) do
+			local ok, id = pcall(function() return en.Value:GetId() end)
+			if ok and not seen[id] then
+				seen[id] = true
+				local oneIn = Merchant.OneIn(id)
+				if oneIn and not Merchant.IsHolder(id) then
+					petRows[#petRows + 1] = { id = id, oneIn = oneIn }
+				end
+			end
+		end
+		table.sort(petRows, function(a, b)
+			if a.oneIn ~= b.oneIn then
+				return a.oneIn < b.oneIn
+			end
+			return a.id < b.id
+		end)
+		for _, r in ipairs(petRows) do
+			r.key = "sell_" .. r.id
+			CFG[r.key] = r.oneIn <= 40 -- default: only the common ones
+			DEFAULT_TYPES[r.key] = "boolean"
+		end
+		loadSettings() -- apply saved per-pet choices now that their keys exist
+	end
+
+	local function inEvent()
+		local ok, id = pcall(function()
+			return Instancing.IsInInstance() and Instancing.GetInstanceID()
+		end)
+		return ok and id == INSTANCE
+	end
+	local function data()
+		return Save.Get()
+	end
+	local function power(name)
+		local ok, v = pcall(Tree.GetPower, name)
+		return ok and tonumber(v) or 0
+	end
+
+	-- node list (static data), sorted by NodeId for stable ordering
+	local nodes = {}
+	for id, n in pairs(NodeDir) do
+		if type(n) == "table" and tonumber(n.NodeId) then
+			nodes[#nodes + 1] = { id = n.NodeId, name = n.DisplayName or tostring(id) }
+		end
+	end
+	table.sort(nodes, function(a, b)
+		return a.id < b.id
+	end)
+
+	------------------------------------------------------------ auto roll + hidden rolls
+	local rollState = "idle"
+	local lastEnable, lastHide = 0, 0
+	local prevAuto, prevHide = CFG.autoRoll, CFG.hide -- the script only undoes what the toggles themselves did
+	local function rollStep()
+		local d = data()
+		if not d then
+			return
+		end
+		local rolling = d.RngAutoRolling == true
+		if not CFG.autoRoll then
+			rollState = "off"
+			if prevAuto then
+				prevAuto = false
+				if rolling then
+					Network.Fire("AutoRoll_Disable_V3")
+					log("INFO", "auto roll stopped")
+				end
+				if RngEgg.IsRollingHidden() then
+					pcall(RngEgg.StopHiddenRoll)
+				end
+			end
+			return
+		end
+		prevAuto = true
+		if not inEvent() then
+			rollState = "waiting - go into Christmas RNG"
+			return
+		end
+		if power("AutoRoll") < 1 then
+			rollState = "Auto Roll upgrade not unlocked yet"
+			return
+		end
+		if not rolling then
+			if os.clock() - lastEnable > 5 then
+				lastEnable = os.clock()
+				Network.Fire("AutoRoll_Enable_V3")
+				log("INFO", "auto roll started")
+			end
+			rollState = "starting"
+			return
+		end
+		rollState = "rolling"
+		-- hidden rolls: same two steps the game's Hide Rolls button does
+		local hidden = RngEgg.IsRollingHidden()
+		if CFG.hide then
+			if power("HideRolls") >= 1 then
+				if not hidden and os.clock() - lastHide > 4 then
+					lastHide = os.clock()
+					pcall(RngEgg.SetHiddenRolls, true)
+					Network.Fire("Rng_HiddenRoll_Enable_V3")
+					log("INFO", "roll animation hidden")
+				end
+				rollState = hidden and "rolling (animation hidden)" or "rolling"
+			else
+				rollState = "rolling (Hide Rolls upgrade not bought yet)"
+			end
+		elseif prevHide and hidden then
+			pcall(RngEgg.StopHiddenRoll)
+			log("INFO", "roll animation shown again")
+		end
+		prevHide = CFG.hide
+	end
+
+	------------------------------------------------------------ auto buy upgrade-tree nodes
+	local upgradeState = "idle"
+	local failedUntil = {} -- node id -> os.clock() before which a refused node is not retried
+	local lastBuy = 0
+	local function treeStep()
+		if not CFG.buy then
+			upgradeState = "off"
+			return
+		end
+		if not inEvent() then
+			upgradeState = "waiting - go into Christmas RNG"
+			return
+		end
+		if not Tree.IsLoaded() then
+			upgradeState = "tree loading"
+			return
+		end
+		local now = os.clock()
+		if CFG.saveForCraft and craftWaitCoins then
+			upgradeState = "saving coins for a dice craft"
+			return
+		end
+		-- candidates = nodes you can buy next (parent already bought)
+		local best
+		local hideTarget
+		for _, n in ipairs(nodes) do
+			local okU, unlockable = pcall(Tree.IsUnlockable, n.id)
+			local okD, done = pcall(Tree.IsUnlocked, n.id)
+			if okU and unlockable and not (okD and done) and not (failedUntil[n.id] and now < failedUntil[n.id]) then
+				local price = tonumber(Tree.Price(n.id)) or math.huge
+				local c = { id = n.id, name = n.name, price = price }
+				if n.id == HIDE_NODE then
+					hideTarget = c
+				end
+				if not best or price < best.price then
+					best = c
+				end
+			end
+		end
+		-- the hidden-roll upgrade comes first while hiding is wanted and the power is missing
+		if CFG.hide and CFG.autoRoll and power("HideRolls") < 1 and hideTarget then
+			best = hideTarget
+		end
+		if not best then
+			upgradeState = "nothing buyable right now"
+			return
+		end
+		local balance = tonumber(Tree.Balance()) or 0
+		if balance < best.price then
+			upgradeState = ("next: %s (%s) - %s short"):format(best.name, fmt(best.price), fmt(best.price - balance))
+			return
+		end
+		if now - lastBuy < 0.7 then
+			return
+		end
+		lastBuy = now
+		local ok, res, msg = pcall(Tree.Unlock, best.id)
+		if ok and res == true then
+			stats.upgrades += 1
+			log("BUY", ("%s for %s"):format(best.name, fmt(best.price)))
+			upgradeState = "bought " .. best.name
+		else
+			stats.failed += 1
+			failedUntil[best.id] = now + 8
+			log("WARN", ("%s refused: %s"):format(best.name, tostring(ok and msg or res)))
+		end
+	end
+
+	-- values for the status text are read here, in the game-facing loop; the UI loop below only formats them
+	-- (calling game module functions and then touching UI instances in one thread fails: lacking capability Plugin)
+	local snap = { zone = "?", rolls = "?", coins = "?", unlocked = "?", total = "?" }
+	local function takeSnap()
+		local d = data() or {}
+		local c = d.ChristmasRng or {}
+		local okB, bal = pcall(Tree.Balance)
+		local okC, cnt = pcall(Tree.GetUnlockedCount)
+		local okT, tot = pcall(Tree.GetTotal)
+		snap = {
+			zone = inEvent() and "Christmas RNG" or "elsewhere",
+			rolls = fmt(c.Rolls),
+			coins = okB and fmt(bal) or "?",
+			unlocked = okC and tostring(cnt) or "?",
+			total = okT and tostring(tot) or "?",
+		}
+	end
+
+	------------------------------------------------------------ dice table auto craft
+	-- recipe ids come from the game's own LuckyDice type (Recipes are keyed by these ids), highest tier first
+	local DICE = {
+		{ key = "craftMega2", id = "Mega Lucky Dice II V3", name = "Mega Lucky Dice II", cap = tonumber(DiceTypes.MEGA_MAX_AMOUNT) or 100 },
+		{ key = "craftMega1", id = "Mega Lucky Dice V3", name = "Mega Lucky Dice", cap = tonumber(DiceTypes.MEGA_MAX_AMOUNT) or 100 },
+		{ key = "craftLD2", id = "Lucky Dice II V3", name = "Lucky Dice II", cap = tonumber(DiceTypes.MAX_AMOUNT) or 1000 },
+	}
+	local craftCool = {} -- id -> os.clock() until which the recipe is not tried again
+	local craftWaitCoins = false
+	local diceText = "..."
+	stats.crafted = 0
+	local function craftStep()
+		local parts = {}
+		local waitCoins = false
+		for _, r in ipairs(DICE) do
+			local okM, can = pcall(Dice.ComputeMaxCraftable, r.id)
+			can = okM and tonumber(can) or 0
+			if can >= 1 then
+				parts[#parts + 1] = ("%s: can craft %d"):format(r.name, can)
+			else
+				local okX, miss = pcall(Dice.ComputeMissingItems, r.id)
+				local onlyCoins = okX and type(miss) == "table" and #miss > 0
+				if onlyCoins then
+					for _, it in ipairs(miss) do
+						local okI, id = pcall(function() return it:GetId() end)
+						if not (okI and id == "ChristmasRngCoins") then
+							onlyCoins = false
+						end
+					end
+				end
+				if onlyCoins and CFG[r.key] then
+					waitCoins = true
+				end
+				parts[#parts + 1] = ("%s: %s"):format(r.name, onlyCoins and "waiting for coins" or "not enough items")
+			end
+			if CFG[r.key] and can >= 1 and inEvent() and os.clock() >= (craftCool[r.id] or 0) then
+				local amount = math.min(can, r.cap)
+				craftCool[r.id] = os.clock() + 1.5
+				local ok, res, msg = pcall(Dice.Craft, r.id, amount)
+				if ok and res ~= false and res ~= nil then
+					stats.crafted += amount
+					log("CRAFT", ("%s x%d"):format(r.name, amount))
+				else
+					craftCool[r.id] = os.clock() + 10
+					stats.failed += 1
+					log("WARN", ("craft %s refused: %s"):format(r.name, tostring(ok and (msg or res) or res)))
+				end
+			end
+		end
+		craftWaitCoins = waitCoins
+		diceText = table.concat(parts, "\n")
+	end
+
+	------------------------------------------------------------ pet merchant auto sell
+	stats.sold, stats.soldCoins = 0, 0
+	local sellState = "off"
+	local sellNow = false
+	local lastSell = 0
+	local SELL_CHUNK = 40 -- stacks per request (own limit, the game's UI sends any number)
+	local function sellStep()
+		local force = sellNow
+		if not CFG.sellPets and not force then
+			sellState = "off"
+			return
+		end
+		if not inEvent() then
+			sellState = "waiting - go into Christmas RNG"
+			return
+		end
+		if not force and os.clock() - lastSell < math.max(10, CFG.sellEvery) then
+			return
+		end
+		lastSell = os.clock()
+		sellNow = false
+		-- equipped pets are never sold: their copies are subtracted from the stack
+		local equipped = {}
+		local okE, eqItems = pcall(PetCmds.GetEquippedItems)
+		if okE and type(eqItems) == "table" then
+			for _, it in pairs(eqItems) do
+				local okU, uid = pcall(function() return it:GetUID() end)
+				if okU then
+					equipped[uid] = (equipped[uid] or 0) + 1
+				end
+			end
+		else
+			sellState = "cannot read equipped pets - not selling"
+			return
+		end
+		local picks, order, total, value = {}, {}, 0, 0
+		for uid, it in pairs(PetItem:All()) do
+			local id = it:GetId()
+			local flag = CFG["sell_" .. id]
+			if flag == true and Merchant.Refusal(it) == nil then
+				local okV = (CFG.sellGolden or not it:IsGolden()) and (CFG.sellRainbow or not it:IsRainbow()) and (CFG.sellShiny or not it:IsShiny())
+				local amount = (tonumber(it:GetAmount()) or 0) - (equipped[uid] or 0) - CFG.sellKeep
+				if okV and amount > 0 then
+					picks[uid] = amount
+					order[#order + 1] = uid
+					total += amount
+					value += amount * Merchant.Price(it)
+				end
+			end
+		end
+		if total < (force and 1 or CFG.sellMin) then
+			sellState = ("%d pets ready (need %d)"):format(total, CFG.sellMin)
+			return
+		end
+		local inst = ChristmasRngCmds.Instance()
+		if not inst then
+			sellState = "merchant not available"
+			return
+		end
+		-- the server answers "Move closer to the Pet Merchant!" from afar: stand next to it for the sale
+		local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+		local backCF = nil
+		if hrp then -- the server only sells next to the Pet Merchant: go there, sell, come back
+			local okM, machine = pcall(EventWorld.Machine, inst.model, EventWorld.MACHINE.PetMerchant)
+			if okM and machine then
+				local mp = machine:GetPivot().Position
+				local flat = Vector3.new(hrp.Position.X - mp.X, 0, hrp.Position.Z - mp.Z)
+				if flat.Magnitude > 20 then
+					backCF = hrp.CFrame
+					local dir = flat.Magnitude > 0.1 and flat.Unit or Vector3.new(0, 0, 1)
+					hrp.CFrame = CFrame.new(mp + dir * 8 + Vector3.new(0, 5, 0))
+					hrp.AssemblyLinearVelocity = Vector3.zero
+					task.wait(1.5) -- let the server see the new position
+				end
+			end
+		end
+		local soldPets, soldCoins = 0, 0
+		for i = 1, #order, SELL_CHUNK do
+			local chunk = {}
+			local n = 0
+			for j = i, math.min(i + SELL_CHUNK - 1, #order) do
+				chunk[order[j]] = picks[order[j]]
+				n += picks[order[j]]
+			end
+			local ok, res, msg, coins = pcall(inst.InvokeCustom, inst, "ChristmasRng_SellPets", chunk)
+			if ok and not res and type(msg) == "string" and msg:find("closer") then
+				task.wait(1.5) -- position not replicated yet: one more try
+				ok, res, msg, coins = pcall(inst.InvokeCustom, inst, "ChristmasRng_SellPets", chunk)
+			end
+			if ok and res then
+				soldPets += n
+				soldCoins += tonumber(coins) or 0
+			else
+				stats.failed += 1
+				log("WARN", "sell refused: " .. tostring(ok and (type(msg) == "string" and msg or res) or res))
+				lastSell = os.clock() + 10 -- the server rate-limits sales ("Slow down!")
+				break
+			end
+			task.wait(0.4)
+		end
+		if backCF then
+			local h2 = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+			if h2 then
+				h2.CFrame = backCF
+				h2.AssemblyLinearVelocity = Vector3.zero
+			end
+		end
+		if soldPets > 0 then
+			stats.sold += soldPets
+			stats.soldCoins += soldCoins
+			log("SELL", ("%d pets for %s coins"):format(soldPets, fmt(soldCoins)))
+		end
+		sellState = soldPets > 0 and ("sold %d pets (+%s)"):format(soldPets, fmt(soldCoins)) or "sale failed"
+	end
+
+	task.spawn(function()
+		while STATE.alive() and not stopped do
+			pcall(takeSnap)
+			local oks, es = pcall(sellStep)
+			if not oks then
+				log("ERR", "sell: " .. tostring(es))
+			end
+			local okc, ec = pcall(craftStep)
+			if not okc then
+				log("ERR", "craft: " .. tostring(ec))
+			end
+			local ok, e = pcall(rollStep)
+			if not ok then
+				log("ERR", "roll: " .. tostring(e))
+			end
+			local ok2, e2 = pcall(treeStep)
+			if not ok2 then
+				log("ERR", "tree: " .. tostring(e2))
+				task.wait(2)
+			end
+			task.wait(1)
+		end
+	end)
+
+	------------------------------------------------------------ anti-AFK
+	STATE.connect(LP.Idled, function()
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new())
+		end)
+	end)
+
+	------------------------------------------------------------ UI
+	ui = CreateWindow({ title = "osamahub", subtitle = "Pet Simulator 99 | Christmas RNG", guiName = "OsamaHubUI_Xmas", discord = "discord.gg/bXEmKqywD2", onClose = function() unload() end })
+	local tMain = ui:Tab("Play", "farm")
+	local tDice = ui:Tab("Dice Table", "box")
+	local tSell = ui:Tab("Pet Merchant", "shop")
+	local tLog = ui:Tab("Logger", "chat")
+
+	tMain:Section("Status")
+	local info = tMain:Info({ text = "...", height = 110 })
+	tMain:Section("Roll")
+	tMain:Toggle({ name = "Auto Roll", description = "Keeps the game's auto roll running while you are inside Christmas RNG.", value = CFG.autoRoll, callback = function(v) CFG.autoRoll = v end })
+	tMain:Toggle({ name = "Hide Roll Animation", description = "Uses the game's Hide Rolls (rolls show as small popups). Buys that upgrade first if you do not have it.", value = CFG.hide, callback = function(v) CFG.hide = v end })
+	tMain:Section("Upgrades")
+	tMain:Toggle({ name = "Auto Buy Upgrades", description = "Buys the cheapest available upgrade-tree node as soon as you can afford it.", value = CFG.buy, callback = function(v) CFG.buy = v end })
+
+	tDice:Section("Status")
+	local diceInfo = tDice:Info({ text = "...", height = 90 })
+	tDice:Section("Auto craft (only when the table has everything: dice + RNG coins)")
+	tDice:Toggle({ name = "Craft Lucky Dice II", description = "5 Lucky Dice + RNG coins.", value = CFG.craftLD2, callback = function(v) CFG.craftLD2 = v end })
+	tDice:Toggle({ name = "Craft Mega Lucky Dice", description = "Lucky Dice II + a lot of RNG coins.", value = CFG.craftMega1, callback = function(v) CFG.craftMega1 = v end })
+	tDice:Toggle({ name = "Craft Mega Lucky Dice II", description = "Mega Lucky Dice + a lot of RNG coins.", value = CFG.craftMega2, callback = function(v) CFG.craftMega2 = v end })
+	tDice:Toggle({ name = "Save coins for crafts", description = "Pauses Auto Buy Upgrades while a craft has all dice and is only short on coins.", value = CFG.saveForCraft, callback = function(v) CFG.saveForCraft = v end })
+
+	tSell:Section("Status")
+	local sellInfo = tSell:Info({ text = "...", height = 70 })
+	tSell:Section("Auto sell")
+	tSell:Toggle({ name = "Auto Sell Pets", description = "Sells the ticked pets to the Pet Merchant for RNG coins. Equipped and locked pets are never sold.", value = CFG.sellPets, callback = function(v) CFG.sellPets = v end })
+	tSell:Slider({ name = "Keep per stack", min = 0, max = 100, step = 1, value = CFG.sellKeep, callback = function(v) CFG.sellKeep = math.floor(v) end })
+	tSell:Slider({ name = "Sell at least", min = 1, max = 500, step = 1, value = CFG.sellMin, suffix = " pets", callback = function(v) CFG.sellMin = math.floor(v) end })
+	tSell:Slider({ name = "Check every", min = 10, max = 120, step = 5, value = math.max(10, CFG.sellEvery), suffix = " s", callback = function(v) CFG.sellEvery = math.floor(v) end })
+	tSell:Section("Variants (they pay more)")
+	tSell:Toggle({ name = "Sell Golden", value = CFG.sellGolden, callback = function(v) CFG.sellGolden = v end })
+	tSell:Toggle({ name = "Sell Rainbow", value = CFG.sellRainbow, callback = function(v) CFG.sellRainbow = v end })
+	tSell:Toggle({ name = "Sell Shiny", value = CFG.sellShiny, callback = function(v) CFG.sellShiny = v end })
+	tSell:Section("Which pets to sell")
+	local petToggles = {}
+	for _, r in ipairs(petRows) do
+		petToggles[#petToggles + 1] = { row = r, h = tSell:Toggle({ name = ("%s  (1 in %s)"):format(r.id, fmt(r.oneIn)), value = CFG[r.key], callback = function(v) CFG[r.key] = v end }) }
+	end
+	tSell:Buttons({
+		{ name = "Select commons", callback = function()
+			for _, t in ipairs(petToggles) do
+				t.h:Set(t.row.oneIn <= 40)
+			end
+		end },
+		{ name = "Select all", callback = function()
+			for _, t in ipairs(petToggles) do
+				t.h:Set(true)
+			end
+		end },
+		{ name = "Select none", callback = function()
+			for _, t in ipairs(petToggles) do
+				t.h:Set(false)
+			end
+		end },
+		{ name = "Sell now", primary = true, callback = function()
+			sellNow = true
+			ui:Toast("Pet Merchant", "Selling the ticked pets...", 2)
+		end },
+	})
+
+	tLog:Section("Activity log")
+	local logInfo = tLog:Info({ text = "", height = 340 })
+	tLog:Buttons({
+		{ name = "Clear log", callback = function()
+			LOG = {}
+			logDirty = true
+		end },
+		{ name = "Copy log", primary = true, callback = function()
+			local t = {}
+			for _, e in ipairs(LOG) do
+				t[#t + 1] = ("%s %s %s"):format(e[1], e[2], e[3])
+			end
+			local ok = pcall(setclipboard, table.concat(t, "\n"))
+			ui:Toast("Logger", ok and "Log copied" or "Clipboard unavailable", 2)
+		end },
+	})
+
+	task.spawn(function()
+		while STATE.alive() and ui and not stopped do
+			info:Set(("Zone <b>%s</b> | rolls <b>%s</b> | coins <b>%s</b>\nRoll: <b>%s</b>\nUpgrades <b>%s/%s</b> | bought here %d | refused %d\nNext: <b>%s</b>"):format(
+				snap.zone, snap.rolls, snap.coins, rollState, snap.unlocked, snap.total, stats.upgrades, stats.failed, upgradeState))
+			sellInfo:Set(("Sold so far <b>%d</b> pets for <b>%s</b> coins\n%s"):format(stats.sold, fmt(stats.soldCoins), sellState))
+			diceInfo:Set(("Crafted so far <b>%d</b>\n%s"):format(stats.crafted, diceText))
+			if logDirty then
+				logDirty = false
+				logInfo:Set(logText(60))
+			end
+			task.wait(0.5)
+		end
+	end)
+
+	task.spawn(function()
+		local last = snapshot()
+		while STATE.alive() and ui and not stopped do
+			task.wait(1)
+			local now = snapshot()
+			if now ~= last then
+				last = now
+				pcall(function()
+					local t = {}
+					for k in pairs(DEFAULT_TYPES) do
+						t[k] = CFG[k]
+					end
+					writefile(CONFIG_FILE, HttpService:JSONEncode(t))
+				end)
+			end
+		end
+	end)
+
+	if configLoaded then
+		log("INFO", "settings loaded from " .. CONFIG_FILE)
+	end
+	getgenv().OsamaHubChristmas = { cfg = CFG, stats = stats, log = LOG }
+	local function restoreRoll()
+		-- leave the game as it was: hidden rolls off; auto roll is left running (the game's own state)
+		if RngEgg.IsRollingHidden() then
+			pcall(RngEgg.StopHiddenRoll)
+		end
+	end
+	unload = function()
+		stopped = true
+		restoreRoll()
+		getgenv().OsamaHubChristmas = nil
+		pcall(function() ui:Destroy() end)
+		if STATE.cleanup then
+			STATE.cleanup()
+		end
+	end
+	STATE.onCleanup(function()
+		stopped = true
+		restoreRoll()
+		getgenv().OsamaHubChristmas = nil
+		pcall(function() ui:Destroy() end)
+	end)
+	log("INFO", "Loaded.")
+	ui:Toast("OsamaHub", "Loaded. LeftCtrl toggles the menu.", 4)
+end
+main()
